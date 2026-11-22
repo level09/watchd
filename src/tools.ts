@@ -31,7 +31,7 @@ export const SPECS: Record<ToolName, { description: string; parameters: object }
       "Pass stable IDs (URLs, version tags, listing IDs) of the items you are considering. Returns which ones are new; all are remembered for later runs. Report only new items.",
     parameters: {
       type: "object",
-      properties: { keys: { type: "array", items: { type: "string" }, maxItems: 100 } },
+      properties: { keys: { type: "array", items: { type: "string" }, maxItems: 200 } },
       required: ["keys"],
       additionalProperties: false,
     },
@@ -126,7 +126,7 @@ ${JSON.stringify(pick(JSON.parse(body), fields))}`, cost: 0 };
       return { content: reply.message.content ?? "", cost: reply.cost ?? 0.02 };
     }
     case "seen": {
-      const keys = [...new Set(z.array(z.string().min(1).max(300)).max(100).parse(args.keys))];
+      const keys = [...new Set(z.array(z.string().min(1).max(300)).max(200).parse(args.keys))];
       if (!keys.length) return { content: '{"new":[],"already_seen":[]}', cost: 0 };
       const inserted = await env.DB.batch<{ key: string }>(
         keys.map((k) =>

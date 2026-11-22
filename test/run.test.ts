@@ -67,6 +67,29 @@ it("retries a transient provider error", async () => {
   expect(await run(q.id)).toMatchObject({ status: "ok", output: "Recovered." });
 });
 
+it("retries a blank reply once, then fails with the reason the provider gave", async () => {
+  const a = await agent("blank", { tools: [] });
+  const blank = {
+    provider: "P",
+    choices: [{ finish_reason: "length", native_finish_reason: "length", message: { content: "" } }],
+    usage: { cost: 0.001, completion_tokens: 4000 },
+  };
+  const t = setup([blank, final("Recovered.")]);
+  const q = await enqueue(t.env, a, Date.UTC(2026, 9, 5, 8));
+  if (q.status !== "queued") throw new Error("not queued");
+  await execute(t.env, q.id);
+  expect(await run(q.id)).toMatchObject({ status: "ok", output: "Recovered.", cost: 0.003 });
+
+  const t2 = setup([blank, blank]);
+  const q2 = await enqueue(t2.env, a, Date.UTC(2026, 9, 5, 9));
+  if (q2.status !== "queued") throw new Error("not queued");
+  await execute(t2.env, q2.id);
+  expect(await run(q2.id)).toMatchObject({
+    status: "error",
+    error: "openrouter_blank_reply finish=length native=length provider=P tokens=4000 reasoning_tokens=?",
+  });
+});
+
 it("charges the reservation on provider failure and keeps old memory", async () => {
   const a = await agent("flaky");
   await env.DB.prepare("INSERT OR REPLACE INTO memory (agent, body) VALUES ('flaky', 'keep me')").run();

@@ -1,6 +1,10 @@
 import type { Env } from "./types";
 
-export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+export type ToolCall = {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+};
 export type Message =
   | { role: "system" | "user"; content: string }
   | { role: "assistant"; content: string | null; tool_calls?: ToolCall[] }
@@ -9,12 +13,28 @@ export type Message =
 // Rate limits and upstream blips usually clear in seconds, and a failed run is charged its whole reservation.
 const RETRY_MS = [1_000, 4_000];
 
-/** One chat completion. `cost` is undefined when OpenRouter does not report it. */
+/**
+ * One chat completion. `cost` is undefined when OpenRouter does not report it.
+ * A reply with neither text nor tool calls is retried once, because it is still billed and no caller can use it:
+ * deepseek-v4.1-flash-1017 sent two such replies on 2026-11-22 where a replay of the same request worked.
+ */
 export async function chat(env: Env, body: Record<string, unknown>) {
+  const first = await complete(env, body);
+  if (first.message.content?.trim() || first.message.tool_calls) return first;
+  const second = await complete(env, body);
+  const cost = first.cost === undefined || second.cost === undefined ? undefined : first.cost + second.cost;
+  if (second.message.content?.trim() || second.message.tool_calls) return { ...second, cost };
+  throw new Error(`openrouter_blank_reply ${second.why}`);
+}
+
+async function complete(env: Env, body: Record<string, unknown>) {
   const post = () =>
     fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
-      headers: { authorization: `Bearer ${env.OPENROUTER_API_KEY}`, "content-type": "application/json" },
+      headers: {
+        authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
+        "content-type": "application/json",
+      },
       signal: AbortSignal.timeout(180_000),
       body: JSON.stringify(body),
     });
@@ -27,17 +47,39 @@ export async function chat(env: Env, body: Record<string, unknown>) {
   }
   if (!res.ok) throw new Error(`openrouter_http_${res.status} ${(await res.text()).slice(0, 300)}`);
   const data = (await res.json()) as {
-    choices?: { message?: { content?: string | null; tool_calls?: ToolCall[] } }[];
-    usage?: { cost?: number };
+    provider?: string;
+    choices?: {
+      finish_reason?: string | null;
+      native_finish_reason?: string | null;
+      message?: {
+        content?: string | null;
+        reasoning?: string | null;
+        tool_calls?: ToolCall[];
+      };
+    }[];
+    usage?: {
+      cost?: number;
+      completion_tokens?: number;
+      completion_tokens_details?: { reasoning_tokens?: number };
+    };
     error?: { message?: string };
   };
   if (data.error) throw new Error(`openrouter_error ${data.error.message}`);
-  const m = data.choices?.[0]?.message;
+  const choice = data.choices?.[0];
+  const m = choice?.message;
   if (!m) throw new Error("openrouter_empty_reply");
   const message: Message = {
     role: "assistant",
     content: m.content ?? null,
     ...(m.tool_calls?.length ? { tool_calls: m.tool_calls } : {}),
   };
-  return { message, cost: data.usage?.cost };
+  // Enough to tell a length cutoff, a reasoning-only reply and a provider fault apart when a reply comes back blank.
+  const why = [
+    `finish=${choice.finish_reason ?? "null"}`,
+    `native=${choice.native_finish_reason ?? "null"}`,
+    `provider=${data.provider ?? "?"}`,
+    `tokens=${data.usage?.completion_tokens ?? "?"}`,
+    `reasoning_tokens=${data.usage?.completion_tokens_details?.reasoning_tokens ?? "?"}`,
+  ].join(" ");
+  return { message, cost: data.usage?.cost, why };
 }
