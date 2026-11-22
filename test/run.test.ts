@@ -150,7 +150,7 @@ it("drops report items the model kept although seen flagged them as already seen
   if (q.status !== "queued") throw new Error("not queued");
   await execute(t.env, q.id);
   expect((await run(q.id))?.output).toBe(
-    "## Stories\n2. **[New](https://x.test/b)**\n   *[discussion](https://news.ycombinator.com/item?id=7)*\n   Why it matters.",
+    "## Stories\n1. **[New](https://x.test/b)**\n   *[discussion](https://news.ycombinator.com/item?id=7)*\n   Why it matters.",
   );
   expect((await steps(q.id)).at(-1)?.tool).toBe("dedup");
 });
@@ -158,6 +158,11 @@ it("drops report items the model kept although seen flagged them as already seen
 it("matches seen keys whole, not as part of a longer id or url", () => {
   const report = "- a item?id=420\n- b https://x.test/1/more\n- c https://x.test/1\n- d id=42.";
   expect(dropSeen(report, ["42", "https://x.test/1"]).kept).toBe("- a item?id=420\n- b https://x.test/1/more");
+});
+
+it("renumbers a list after dropping an item and leaves no double blank line", () => {
+  const report = "## A\n\n1. **one** id=101\n   meta\n\n2. **two** id=102\n   meta\n\n3. **three** id=103\n\n## B\n1. **four** id=104\n2. **five** id=105";
+  expect(dropSeen(report, ["102", "104"]).kept).toBe("## A\n\n1. **one** id=101\n   meta\n\n2. **three** id=103\n\n## B\n1. **five** id=105");
 });
 
 it("hands new findings to the reasoning model with the owner context, and lets it own memory", async () => {

@@ -239,7 +239,18 @@ export function dropSeen(report: string, keys: string[]) {
     if (blocks.length && ITEM.test(blocks.at(-1)![0]) && /^\s+\S/.test(line)) blocks.at(-1)!.push(line);
     else blocks.push([line]);
   const dropped = blocks.filter((b) => ITEM.test(b[0]) && hit.test(b.join("\n")));
-  return { kept: blocks.filter((b) => !dropped.includes(b)).flat().join("\n"), dropped: dropped.map((b) => b[0].trim()) };
+  if (!dropped.length) return { kept: report, dropped: [] as string[] };
+  // Renumber what is left, so a dropped item does not leave a gap; a heading or paragraph starts a new list.
+  let n = 0;
+  const kept = blocks
+    .filter((b) => !dropped.includes(b))
+    .map((b) => {
+      const m = /^(\s*)\d+([.)]\s)/.exec(b[0]);
+      if (m) return [`${m[1]}${++n}${m[2]}${b[0].slice(m[0].length)}`, ...b.slice(1)];
+      if (b[0].trim()) n = 0;
+      return b;
+    });
+  return { kept: kept.flat().join("\n").replace(/\n{3,}/g, "\n\n"), dropped: dropped.map((b) => b[0].trim()) };
 }
 
 const remember = (notes: string | undefined) =>
