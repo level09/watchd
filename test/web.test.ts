@@ -122,3 +122,28 @@ it("lists reasoning reports first and leaves quiet runs out of the dashboard", a
   expect(html).toMatch(/\d+ quiet runs? with nothing to report not shown/);
   expect(html).not.toContain("<p>NOTHING</p>");
 });
+
+it("records a verdict per report item from the dashboard, for analysed reports only", async () => {
+  const cookie = await signIn();
+  await agent("rated", { reason_model: "big/analyst" });
+  await agent("unrated");
+  const ins = (who: string, slot: number) =>
+    env.DB.prepare("INSERT INTO runs (agent, slot, day, status, reserved, cost, output) VALUES (?, ?, '2026-01-03', 'ok', 0.05, 0.02, ?) RETURNING id")
+      .bind(who, slot, "### [First <b>](https://x.test/1)\nbody\n### Second\nbody")
+      .first<number>("id");
+  const id = await ins("rated", 20);
+  const plain = await ins("unrated", 21);
+  const post = (path: string, v: string, headers: Record<string, string> = { cookie }) => req(path, { method: "POST", headers, body: form({ v }) });
+
+  expect((await post(`/runs/${id}/verdict`, "2:noise", {})).status).toBe(401);
+  for (const v of ["3:noise", "2:meh", "0:acted", "x"]) expect((await post(`/runs/${id}/verdict`, v)).status, v).toBe(404);
+  expect((await post("/runs/99999/verdict", "1:acted")).status).toBe(404);
+  const done = await post(`/runs/${id}/verdict`, "2:noise");
+  expect(done.headers.get("location")).toBe(`/?open=${id}#r${id}`);
+
+  const html = await (await req(`/?open=${id}`, { headers: { cookie } })).text();
+  expect(html).toContain(`<details class="card" id="r${id}" open>`);
+  expect(html).toContain(`<span>First &#60;b&#62;</span><button class="ghost" name="v" value="1:acted" aria-pressed="false">acted</button>`);
+  expect(html).toContain(`<button class="ghost" name="v" value="2:noise" aria-pressed="true">noise</button>`);
+  expect(html).not.toContain(`action="/runs/${plain}/verdict"`);
+});

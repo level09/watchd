@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import { AgentInput, getAgent } from "../src/agents";
 import { callTool, htmlToText, pick } from "../src/tools";
@@ -92,4 +93,35 @@ it("keeps only the requested fields on JSON list items", async () => {
   // A non-JSON reply still comes back as text.
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("<p>down</p>", { status: 503, headers: { "content-type": "text/html" } }));
   expect((await callTool(t.env, await agent("api"), "fetch_page", '{"url":"https://api.test/","fields":["slug"]}')).content).toBe("HTTP 503\n\ndown");
+});
+
+it("gives a reports agent the week's reports from the others, whole, and nothing that could carry them out", async () => {
+  const t = setup([]);
+  const reader = await agent("digest", { tools: ["reports"] });
+  await agent("digest-two", { tools: ["reports", "seen"] });
+  const ins = (who: string, slot: number, output: string, extra = "") =>
+    env.DB.prepare(
+      `INSERT INTO runs (agent, slot, day, status, reserved, cost, output${extra ? ", started_at" : ""}) VALUES (?, ?, '2026-01-05', 'ok', 0.05, 0.01, ?${extra})`,
+    ).bind(who, slot, output);
+  await env.DB.batch([
+    ins("feed-a", 1, `Oldest ${"a".repeat(8_000)}`),
+    ins("feed-b", 2, `Middle ${"b".repeat(8_000)}`),
+    ins("feed-a", 3, "Newest report"),
+    ins("feed-a", 4, "NOTHING"),
+    ins("digest-two", 5, "A digest of the others"),
+    ins("feed-a", 6, "Last month", ", datetime('now', '-8 days')"),
+    env.DB.prepare("INSERT INTO runs (agent, slot, day, status, reserved, error) VALUES ('feed-a', 7, '2026-01-05', 'error', 0.05, 'boom')"),
+  ]);
+  const page = await callTool(t.env, reader, "reports", "{}");
+  expect(page.cost).toBe(0);
+  expect(page.content).toMatch(/^## feed-a, 2026-01-05\nNewest report\n\n## feed-b, 2026-01-05\nMiddle b+\n\nOlder reports remain: call reports with before (\d+)\.$/);
+  expect(page.content).not.toMatch(/digest|Last month|NOTHING|boom/);
+  const rest = await callTool(t.env, reader, "reports", JSON.stringify({ before: Number(/before (\d+)/.exec(page.content)![1]) }));
+  expect(rest.content).toMatch(/^## feed-a, 2026-01-05\nOldest a+$/);
+
+  const base = { name: "x", prompt: "p", schedule: null, budget: 0.05, model: null, max_steps: 8, memory: false, public: false };
+  expect(AgentInput.safeParse({ ...base, tools: ["reports", "seen"] }).success).toBe(true);
+  expect(AgentInput.safeParse({ ...base, tools: ["reports"], public: true }).success).toBe(false);
+  for (const tool of ["fetch_page", "browse", "links", "web_search"])
+    expect(AgentInput.safeParse({ ...base, tools: ["reports", tool] }).success, tool).toBe(false);
 });

@@ -36,6 +36,11 @@ export const SPECS: Record<ToolName, { description: string; parameters: object }
       additionalProperties: false,
     },
   },
+  reports: {
+    description:
+      "Read the reports the other agents wrote in the last 7 days, newest first. Free. When the result ends by naming a before id, call again with it for the older ones.",
+    parameters: { type: "object", properties: { before: { type: "integer" } }, additionalProperties: false },
+  },
 };
 
 export const toolDefs = (agent: Agent) =>
@@ -135,6 +140,29 @@ ${JSON.stringify(pick(JSON.parse(body), fields))}`, cost: 0 };
       );
       const fresh = inserted.flatMap((r) => r.results.map((row) => row.key));
       return { content: JSON.stringify({ new: fresh, already_seen: keys.filter((k) => !fresh.includes(k)) }), cost: 0 };
+    }
+    case "reports": {
+      const before = z.number().int().positive().optional().parse(args.before);
+      // Agents that read reports are left out, this one included: a digest of digests feeds on itself.
+      const { results } = await env.DB.prepare(
+        `SELECT id, agent, day, output FROM runs
+         WHERE status = 'ok' AND output != 'NOTHING' AND started_at >= datetime('now', '-7 days') AND (?1 IS NULL OR id < ?1)
+           AND agent NOT IN (SELECT name FROM agents WHERE tools LIKE '%"reports"%')
+         ORDER BY id DESC LIMIT 50`,
+      )
+        .bind(before ?? null)
+        .all<{ id: number; agent: string; day: string; output: string }>();
+      // Whole reports up to the result cap, then the id to continue from, so none is cut off unnoticed.
+      let content = "";
+      let last = 0;
+      for (const r of results) {
+        const block = `## ${r.agent}, ${r.day}\n${r.output}\n\n`;
+        if (content && content.length + block.length > RESULT_CHARS - 100)
+          return { content: `${content}Older reports remain: call reports with before ${last}.`, cost: 0 };
+        content += block;
+        last = r.id;
+      }
+      return { content: content.trim() || "No reports in the last 7 days.", cost: 0 };
     }
   }
 }

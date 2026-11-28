@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { AgentInput, getAgent, listAgents, saveAgent, TOOL_NAMES } from "./agents";
-import { enqueue } from "./run";
+import { enqueue, rate, reportItems, VERDICTS } from "./run";
 import { SPECS } from "./tools";
 import type { Env } from "./types";
 
@@ -74,15 +74,44 @@ export async function mcp(request: Request, env: Env): Promise<Response> {
   server.registerTool(
     "get_run",
     {
-      description: "Get a run's status, cost, report and step trace.",
+      description: "Get a run's status, cost, report, step trace, and the report's items with the owner's verdict on each.",
       inputSchema: { id: z.number().int() },
     },
     async ({ id }) => {
-      const [run, steps] = await env.DB.batch([
+      const [run, steps, marked] = await env.DB.batch([
         env.DB.prepare("SELECT id, agent, status, cost, reserved, output, error, started_at, finished_at FROM runs WHERE id = ?").bind(id),
         env.DB.prepare("SELECT tool, substr(input, 1, 300) AS input, cost FROM steps WHERE run_id = ? ORDER BY id").bind(id),
+        env.DB.prepare("SELECT item, verdict, note FROM verdicts WHERE run_id = ?").bind(id),
       ]);
-      return run.results[0] ? json({ ...run.results[0], steps: steps.results }) : fail(`No run ${id}.`);
+      const found = run.results[0] as { status: string; output: string | null } | undefined;
+      if (!found) return fail(`No run ${id}.`);
+      const marks = marked.results as { item: number; verdict: string; note: string | null }[];
+      const items =
+        found.status === "ok" && found.output && found.output !== "NOTHING"
+          ? reportItems(found.output).map((title, i) => {
+              const mark = marks.find((m) => m.item === i + 1);
+              return { item: i + 1, title, verdict: mark?.verdict ?? null, note: mark?.note ?? null };
+            })
+          : [];
+      return json({ ...found, items, steps: steps.results });
+    },
+  );
+
+  server.registerTool(
+    "rate_item",
+    {
+      description:
+        "Record the owner's verdict on one item of a run's report: acted when they used it, noise when it was not worth their time. The agent's analyst reads its recent verdicts on later runs, so only agents with a reason_model learn from them. item is the number get_run lists; note is one optional line saying why.",
+      inputSchema: {
+        run: z.number().int(),
+        item: z.number().int().min(1).default(1),
+        verdict: z.enum(VERDICTS),
+        note: z.string().max(300).optional(),
+      },
+    },
+    async ({ run, item, verdict, note }) => {
+      const title = await rate(env, run, item, verdict, note);
+      return title ? json({ run, item, title, verdict }) : fail(`Run ${run} has no report item ${item}.`);
     },
   );
 

@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { type Agent, AgentInput, deleteAgent, getAgent, listAgents, saveAgent, TOOL_NAMES } from "./agents";
 import { esc, markdown } from "./markdown";
 import { mcp } from "./mcp";
-import { enqueue } from "./run";
+import { enqueue, rate, reportItems, VERDICTS } from "./run";
 import { SPECS } from "./tools";
 import type { Env } from "./types";
 
@@ -56,7 +56,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   }
 
   const who = await caller(request, env);
-  if (pathname === "/" && method === "GET") return who ? dashboard(env, url.searchParams.get("notice")) : page("watchd", loginForm());
+  if (pathname === "/" && method === "GET") return who ? dashboard(env, url.searchParams) : page("watchd", loginForm());
   if (!who) return new Response("Unauthorized", { status: 401 });
 
   if (pathname === "/mcp") return method === "POST" ? mcp(request, env) : new Response(null, { status: 405 });
@@ -76,6 +76,14 @@ export async function handle(request: Request, env: Env): Promise<Response> {
     const result = await enqueue(env, agent, Date.now());
     if (who === "bearer") return Response.json(result);
     return redirect(`/?notice=${result.status === "queued" ? `queued:${agent.name}` : `skipped:${result.reason}`}`);
+  }
+
+  const rated = match(/^\/runs\/(\d+)\/verdict$/);
+  if (rated && method === "POST") {
+    const [item, verdict] = String((await request.formData()).get("v") ?? "").split(":");
+    const known = VERDICTS.find((v) => v === verdict);
+    if (!known || !/^[1-9]\d{0,3}$/.test(item) || !(await rate(env, Number(rated), Number(item), known))) return notFound();
+    return redirect(`/?open=${rated}#r${rated}`);
   }
 
   const runId = match(/^\/runs\/(\d+)$/);
@@ -138,21 +146,24 @@ const NOTICES: Record<string, (v: string) => string> = {
   skipped: (v) => (v === "daily_cap" ? "Not queued: today's spend cap would be exceeded." : "Not queued: that run already exists."),
 };
 
-async function dashboard(env: Env, notice: string | null) {
+async function dashboard(env: Env, query: URLSearchParams) {
+  const notice = query.get("notice");
   const day = new Date().toISOString().slice(0, 10);
-  const [spent, latest, recent, steps] = await env.DB.batch<Record<string, unknown>>([
+  const [spent, latest, recent, steps, marked] = await env.DB.batch<Record<string, unknown>>([
     env.DB.prepare("SELECT COALESCE(SUM(COALESCE(cost, reserved)), 0) AS usd FROM runs WHERE day = ?").bind(day),
     env.DB.prepare("SELECT * FROM runs WHERE id IN (SELECT MAX(id) FROM runs GROUP BY agent)"),
     env.DB.prepare("SELECT * FROM runs ORDER BY id DESC LIMIT 30"),
     env.DB.prepare(
       "SELECT run_id, tool, substr(input, 1, 200) AS input, substr(output, 1, 200) AS output, cost FROM steps WHERE run_id IN (SELECT id FROM runs ORDER BY id DESC LIMIT 30) ORDER BY id",
     ),
+    env.DB.prepare("SELECT run_id, item, verdict FROM verdicts WHERE run_id IN (SELECT id FROM runs ORDER BY id DESC LIMIT 30)"),
   ]);
   const agents = await listAgents(env);
   const last = new Map((latest.results as Run[]).map((r) => [r.agent, r]));
   const trace = new Map<number, Step[]>();
   for (const s of steps.results as Step[]) trace.set(s.run_id, [...(trace.get(s.run_id) ?? []), s]);
   const runs = recent.results as Run[];
+  const marks = new Map((marked.results as { run_id: number; item: number; verdict: string }[]).map((m) => [`${m.run_id}:${m.item}`, m.verdict]));
   const busy = runs.some((r) => r.status === "queued" || r.status === "running");
   const [kind, value = ""] = (notice ?? "").split(/:(.*)/s);
   const banner = NOTICES[kind] ? `<p class="notice">${NOTICES[kind](value)}</p>` : "";
@@ -190,10 +201,23 @@ async function dashboard(env: Env, notice: string | null) {
         : r.output
           ? `<div class="md">${markdown(r.output)}</div>`
           : "<p><small>Working…</small></p>";
-      return `<details class="card"${i === 0 ? " open" : ""}>
+      // Only an analyst reads verdicts, so only its reports offer them.
+      const rating =
+        r.status === "ok" && r.output && analysed.has(r.agent)
+          ? `<form class="rate" method="post" action="/runs/${r.id}/verdict">${reportItems(r.output)
+              .map(
+                (title, n) =>
+                  `<p><span>${esc(title.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*`]/g, ""))}</span>${VERDICTS.map(
+                    (v) =>
+                      `<button class="ghost" name="v" value="${n + 1}:${v}" aria-pressed="${marks.get(`${r.id}:${n + 1}`) === v}">${v}</button>`,
+                  ).join("")}</p>`,
+              )
+              .join("")}</form>`
+          : "";
+      return `<details class="card" id="r${r.id}"${i === 0 || String(r.id) === query.get("open") ? " open" : ""}>
         <summary><span class="s ${r.status}">${r.status}</span> <b>${esc(r.agent)}</b>
           <small>${esc(r.started_at)} UTC · ${usd(r.cost ?? r.reserved)}${s.length ? ` · ${s.length} steps` : ""}</small></summary>
-        ${body}${steps ? `<details class="sub"><summary>Trace</summary>${steps}</details>` : ""}
+        ${body}${rating}${steps ? `<details class="sub"><summary>Trace</summary>${steps}</details>` : ""}
       </details>`;
     })
     .join("");
@@ -343,6 +367,8 @@ details.sub{margin:16px 0 6px}details.sub>summary{cursor:pointer;font:400 .78rem
 pre{white-space:pre-wrap;word-break:break-word;font:.85rem/1.6 var(--mono);margin:14px 0 4px;padding:12px 14px;border-left:4px solid var(--coral);background:#fbeee6;border-radius:6px;color:var(--coral-ink)}
 button,.button{display:inline-flex;align-items:center;white-space:nowrap;font:700 .85rem var(--mono);padding:7px 14px;border-radius:999px;border:2px solid var(--ink);background:var(--ink);color:var(--card);cursor:pointer;text-decoration:none}
 button.ghost{background:var(--card);color:var(--ink)}button:hover,.button:hover{box-shadow:2px 2px 0 var(--ink);transform:translate(-1px,-1px)}
+.rate{margin:18px 0 6px;padding-top:12px;border-top:1.5px solid var(--line);display:grid;gap:8px}.rate p{display:flex;gap:8px;align-items:center}.rate span{margin-right:auto;min-width:0;overflow-wrap:anywhere}
+.rate button{padding:4px 12px}button[aria-pressed=true]{background:var(--mint)}button[value*=noise][aria-pressed=true]{background:var(--yellow)}
 button.bad{border-color:var(--coral);color:var(--coral-ink)}button.bad:hover{box-shadow:2px 2px 0 var(--coral)}
 .notice{margin:28px 0 0;padding:12px 16px;border:2px solid var(--ink);border-radius:12px;background:#fff1cc}.notice.err,.err{color:var(--coral-ink)}.notice.err{background:#fbeee6;border-color:var(--coral)}
 input,textarea{font:inherit;padding:9px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--paper);color:var(--ink);width:100%}

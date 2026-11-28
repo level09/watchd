@@ -18,6 +18,7 @@ for agents marked public.
 | `links` | Real browser, every link on the page |
 | `web_search` | Web search through OpenRouter's `:online` models |
 | `seen` | Remembers item IDs per agent and returns only new ones |
+| `reports` | The last 7 days of reports from your other agents, for a digest agent; combines only with `seen` and never with a public page |
 
 ## Create an agent
 
@@ -32,8 +33,8 @@ claude mcp add --transport http watchd https://watchd.<you>.workers.dev/mcp \
 ```
 
 Then ask Claude to "create a watchd agent that checks X every morning". The MCP
-tools are `list_agents`, `get_agent`, `save_agent`, `run_agent`, `get_run` and
-`list_runs`.
+tools are `list_agents`, `get_agent`, `save_agent`, `run_agent`, `get_run`,
+`list_runs` and `rate_item`.
 
 An agent can also carry one API credential: an API host and the name of a Worker
 secret (`wrangler secret put EXAMPLE_API_KEY`). `fetch_page` sends it as a Bearer
@@ -43,6 +44,10 @@ Set a reasoning model on an agent to split the run in two: the agent's own cheap
 model fetches, filters and dedups, then the reasoning model writes the report as an
 analyst (mechanism, where it breaks, what it means for you, one next step) within
 the same budget. Tell it who you are with `wrangler secret put OWNER_CONTEXT`.
+
+Reports from a reasoning model carry two buttons per item on the dashboard, **acted**
+and noise (`rate_item` over MCP, with an optional note). The agent's analyst reads
+its last 20 verdicts on every later run, so its reports move toward what you used.
 
 ## Examples
 
