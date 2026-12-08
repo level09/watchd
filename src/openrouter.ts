@@ -59,6 +59,7 @@ async function complete(env: Env, body: Record<string, unknown>) {
     }[];
     usage?: {
       cost?: number;
+      cost_details?: { upstream_inference_cost?: number | null };
       completion_tokens?: number;
       completion_tokens_details?: { reasoning_tokens?: number };
     };
@@ -81,5 +82,16 @@ async function complete(env: Env, body: Record<string, unknown>) {
     `tokens=${data.usage?.completion_tokens ?? "?"}`,
     `reasoning_tokens=${data.usage?.completion_tokens_details?.reasoning_tokens ?? "?"}`,
   ].join(" ");
-  return { message, cost: data.usage?.cost, why };
+  return { message, cost: total(data.usage), why };
+}
+
+/**
+ * With a BYOK key `cost` is only OpenRouter's fee and the provider bills `upstream_inference_cost` itself.
+ * Without one, `cost` already includes the upstream part, which is then never larger than it.
+ * The docs (read 2026-12-08) say the upstream field is BYOK-only yet show it filled on a non-BYOK call, so compare instead of trusting it.
+ */
+function total(usage?: { cost?: number; cost_details?: { upstream_inference_cost?: number | null } }) {
+  const cost = usage?.cost;
+  const upstream = usage?.cost_details?.upstream_inference_cost ?? 0;
+  return cost === undefined ? undefined : upstream > cost ? cost + upstream : cost;
 }

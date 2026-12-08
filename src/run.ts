@@ -217,9 +217,11 @@ export async function execute(env: Env, id: number) {
       );
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
-    // ponytail: a failure mid-call has an unknown cost, so it is charged at least the full reservation.
+    // A 4xx (key limit, no credit, bad request) bills nothing, so only the calls before it count.
+    // ponytail: any other failure mid-call has an unknown cost, so it is charged at least the full reservation.
+    const billed = reason.startsWith("openrouter_http_4") ? spent : Math.max(spent, run.reserved);
     await env.DB.prepare("UPDATE runs SET status = 'error', error = ?, cost = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ?")
-      .bind(reason, Math.max(spent, run.reserved), id)
+      .bind(reason, billed, id)
       .run();
     console.error("run_failed", run.agent, reason);
     await notify(env, `[watchd] ${run.agent} failed`, reason).catch((err) =>

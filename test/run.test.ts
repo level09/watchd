@@ -90,6 +90,28 @@ it("retries a blank reply once, then fails with the reason the provider gave", a
   });
 });
 
+it("charges only the calls before a provider 4xx, which bills nothing", async () => {
+  const a = await agent("capped", { tools: ["seen"] });
+  const t = setup([call("seen", { keys: ["k"] }), new Response("Key limit exceeded", { status: 403 })]);
+  const q = await enqueue(t.env, a, Date.UTC(2026, 9, 5, 10));
+  if (q.status !== "queued") throw new Error("not queued");
+  await execute(t.env, q.id);
+  expect(await run(q.id)).toMatchObject({ status: "error", error: "openrouter_http_403 Key limit exceeded", cost: 0.001 });
+});
+
+it("adds the upstream cost of a BYOK call to the OpenRouter fee", async () => {
+  const a = await agent("byok", { tools: [] });
+  const byok = { choices: [{ message: { content: "Done." } }], usage: { cost: 0.0005, cost_details: { upstream_inference_cost: 0.01 } } };
+  const plain = { choices: [{ message: { content: "Done." } }], usage: { cost: 0.01, cost_details: { upstream_inference_cost: 0.009 } } };
+  for (const [i, reply, cost] of [[11, byok, 0.0105], [12, plain, 0.01]] as const) {
+    const t = setup([reply]);
+    const q = await enqueue(t.env, a, Date.UTC(2026, 9, 5, i));
+    if (q.status !== "queued") throw new Error("not queued");
+    await execute(t.env, q.id);
+    expect(await run(q.id)).toMatchObject({ status: "ok", cost: expect.closeTo(cost) });
+  }
+});
+
 it("charges the reservation on provider failure and keeps old memory", async () => {
   const a = await agent("flaky");
   await env.DB.prepare("INSERT OR REPLACE INTO memory (agent, body) VALUES ('flaky', 'keep me')").run();
