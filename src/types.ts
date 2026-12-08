@@ -13,6 +13,8 @@ export interface Env {
   EMAIL: EmailSender;
   BROWSER: BrowserRun;
   OPENROUTER_API_KEY: string;
+  /** Set: tool-free calls to anthropic/ models go to Anthropic directly, billed to the owner's Anthropic credits. */
+  ANTHROPIC_API_KEY?: string;
   RUN_TOKEN: string;
   DEFAULT_MODEL: string;
   DAILY_CAP_USD: string;

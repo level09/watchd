@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { dropSeen, enqueue, execute, rate, reportItems, tick } from "../src/run";
 import { agent, call, final, run, setup, steps } from "./helpers";
 
@@ -112,13 +112,28 @@ it("adds the upstream cost of a BYOK call to the OpenRouter fee", async () => {
   }
 });
 
-it("routes Anthropic models to Anthropic first so the BYOK key is used", async () => {
-  const a = await agent("routed", { tools: [], reason_model: "anthropic/claude-sonnet-5.5" });
-  const t = setup([final("Found one."), final("Report.")]);
+it("sends tool-free Anthropic calls to Anthropic directly and prices them", async () => {
+  const a = await agent("direct", { tools: [], reason_model: "anthropic/claude-sonnet-5.5" });
+  const t = setup([final("Found one.")], { ANTHROPIC_API_KEY: "test-key" });
+  const sent: Record<string, unknown>[] = [];
+  const orFetch = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.startsWith("https://api.anthropic.com")) return orFetch(input, init);
+    sent.push(JSON.parse(init?.body ? String(init.body) : await (input as Request).text()));
+    return Response.json({
+      id: "m", type: "message", role: "assistant", model: "claude-sonnet-5-5", stop_reason: "end_turn",
+      content: [{ type: "thinking", thinking: "", signature: "s" }, { type: "text", text: "### Report" }],
+      usage: { input_tokens: 1000, output_tokens: 500 },
+    });
+  });
   const q = await enqueue(t.env, a, Date.UTC(2026, 9, 5, 13));
   if (q.status !== "queued") throw new Error("not queued");
   await execute(t.env, q.id);
-  expect(t.bodies.map((b) => b.provider)).toEqual([undefined, { order: ["anthropic"] }]);
+  expect(sent[0]).toMatchObject({ model: "claude-sonnet-5-5", max_tokens: 8000, output_config: { effort: "low" } });
+  expect(typeof sent[0].system).toBe("string");
+  // 0.002 collector + 1000 * $2/M + 500 * $10/M = 0.009
+  expect(await run(q.id)).toMatchObject({ status: "ok", output: "### Report", cost: expect.closeTo(0.009) });
 });
 
 it("charges the reservation on provider failure and keeps old memory", async () => {

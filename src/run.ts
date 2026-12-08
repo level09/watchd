@@ -219,7 +219,7 @@ export async function execute(env: Env, id: number) {
     const reason = e instanceof Error ? e.message : String(e);
     // A 4xx (key limit, no credit, bad request) bills nothing, so only the calls before it count.
     // ponytail: any other failure mid-call has an unknown cost, so it is charged at least the full reservation.
-    const billed = reason.startsWith("openrouter_http_4") ? spent : Math.max(spent, run.reserved);
+    const billed = /^(openrouter|anthropic)_http_4/.test(reason) ? spent : Math.max(spent, run.reserved);
     await env.DB.prepare("UPDATE runs SET status = 'error', error = ?, cost = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ?")
       .bind(reason, billed, id)
       .run();

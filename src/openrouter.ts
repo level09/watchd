@@ -1,3 +1,4 @@
+import Anthropic from "@anthropic-ai/sdk";
 import type { Env } from "./types";
 
 export type ToolCall = {
@@ -28,6 +29,8 @@ export async function chat(env: Env, body: Record<string, unknown>) {
 }
 
 async function complete(env: Env, body: Record<string, unknown>) {
+  const model = String(body.model);
+  if (env.ANTHROPIC_API_KEY && model.startsWith("anthropic/") && !body.tools) return direct(env, model, body);
   const post = () =>
     fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
@@ -36,7 +39,7 @@ async function complete(env: Env, body: Record<string, unknown>) {
         "content-type": "application/json",
       },
       signal: AbortSignal.timeout(180_000),
-      body: JSON.stringify(anthropicFirst(body)),
+      body: JSON.stringify(body),
     });
   let res = await post();
   for (const ms of RETRY_MS) {
@@ -86,14 +89,6 @@ async function complete(env: Env, body: Record<string, unknown>) {
 }
 
 /**
- * The owner's Anthropic BYOK key is used only when OpenRouter routes to Anthropic itself; left to choose, it sent
- * every claude-sonnet-5.5 call to Amazon Bedrock on OpenRouter credits (2026-12-08). Fallbacks stay on for outages.
- */
-function anthropicFirst(body: Record<string, unknown>) {
-  return String(body.model).startsWith("anthropic/") ? { ...body, provider: { order: ["anthropic"] } } : body;
-}
-
-/**
  * With a BYOK key `cost` is only OpenRouter's fee and the provider bills `upstream_inference_cost` itself.
  * Without one, `cost` already includes the upstream part, which is then never larger than it.
  * The docs (read 2026-12-08) say the upstream field is BYOK-only yet show it filled on a non-BYOK call, so compare instead of trusting it.
@@ -102,4 +97,39 @@ function total(usage?: { cost?: number; cost_details?: { upstream_inference_cost
   const cost = usage?.cost;
   const upstream = usage?.cost_details?.upstream_inference_cost ?? 0;
   return cost === undefined ? undefined : upstream > cost ? cost + upstream : cost;
+}
+
+// USD per million input and output tokens, from the claude-api skill's model table (cached 2026-11-03).
+// A model missing here reports no cost, so the run is charged its whole reservation.
+const PRICES: Record<string, [number, number]> = { "claude-sonnet-5-5": [2, 10] };
+
+/**
+ * OpenRouter sent every claude-sonnet-5.5 call to Amazon Bedrock on its own credits and ignored the owner's
+ * Anthropic BYOK key, even when told to prefer Anthropic (2026-12-08). Tool-free calls (the analyst) go direct.
+ * ponytail: tool calls still go through OpenRouter; move them when a collector runs on a Claude model.
+ */
+async function direct(env: Env, model: string, body: Record<string, unknown>) {
+  const id = model.slice("anthropic/".length).replaceAll(".", "-");
+  const msgs = body.messages as { role: string; content: string }[];
+  const effort = (body.reasoning as { effort?: "low" | "medium" | "high" } | undefined)?.effort;
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: 180_000 });
+  let res;
+  try {
+    res = await client.messages.create({
+      model: id,
+      max_tokens: Number(body.max_tokens),
+      system: msgs.filter((m) => m.role === "system").map((m) => m.content).join("\n\n") || undefined,
+      messages: msgs.filter((m) => m.role !== "system").map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
+      ...(effort ? { output_config: { effort } } : {}),
+    });
+  } catch (e) {
+    // Same shape as OpenRouter failures, so a 4xx (no credit, bad key) is not charged a reservation.
+    if (e instanceof Anthropic.APIError) throw new Error(`anthropic_http_${e.status} ${e.message.slice(0, 300)}`);
+    throw e;
+  }
+  const text = res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
+  const price = PRICES[res.model] ?? PRICES[id];
+  const cost = price && (res.usage.input_tokens * price[0] + res.usage.output_tokens * price[1]) / 1e6;
+  const message: Message = { role: "assistant", content: text || null };
+  return { message, cost, why: `finish=${res.stop_reason} provider=anthropic-direct tokens=${res.usage.output_tokens}` };
 }
