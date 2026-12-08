@@ -36,7 +36,7 @@ async function complete(env: Env, body: Record<string, unknown>) {
         "content-type": "application/json",
       },
       signal: AbortSignal.timeout(180_000),
-      body: JSON.stringify(body),
+      body: JSON.stringify(anthropicFirst(body)),
     });
   let res = await post();
   for (const ms of RETRY_MS) {
@@ -83,6 +83,14 @@ async function complete(env: Env, body: Record<string, unknown>) {
     `reasoning_tokens=${data.usage?.completion_tokens_details?.reasoning_tokens ?? "?"}`,
   ].join(" ");
   return { message, cost: total(data.usage), why };
+}
+
+/**
+ * The owner's Anthropic BYOK key is used only when OpenRouter routes to Anthropic itself; left to choose, it sent
+ * every claude-sonnet-5.5 call to Amazon Bedrock on OpenRouter credits (2026-12-08). Fallbacks stay on for outages.
+ */
+function anthropicFirst(body: Record<string, unknown>) {
+  return String(body.model).startsWith("anthropic/") ? { ...body, provider: { order: ["anthropic"] } } : body;
 }
 
 /**

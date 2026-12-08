@@ -112,6 +112,15 @@ it("adds the upstream cost of a BYOK call to the OpenRouter fee", async () => {
   }
 });
 
+it("routes Anthropic models to Anthropic first so the BYOK key is used", async () => {
+  const a = await agent("routed", { tools: [], reason_model: "anthropic/claude-sonnet-5.5" });
+  const t = setup([final("Found one."), final("Report.")]);
+  const q = await enqueue(t.env, a, Date.UTC(2026, 9, 5, 13));
+  if (q.status !== "queued") throw new Error("not queued");
+  await execute(t.env, q.id);
+  expect(t.bodies.map((b) => b.provider)).toEqual([undefined, { order: ["anthropic"] }]);
+});
+
 it("charges the reservation on provider failure and keeps old memory", async () => {
   const a = await agent("flaky");
   await env.DB.prepare("INSERT OR REPLACE INTO memory (agent, body) VALUES ('flaky', 'keep me')").run();
