@@ -1,7 +1,7 @@
 // Small markdown subset for model reports. Input is escaped first, so the model can never emit raw HTML.
 export const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-const inline = (s: string) =>
+export const inline = (s: string) =>
   esc(s)
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")

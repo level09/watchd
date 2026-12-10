@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { AgentInput, getAgent, listAgents, saveAgent, TOOL_NAMES } from "./agents";
+import { lessons } from "./memory";
 import { enqueue, rate, reportItems, VERDICTS } from "./run";
 import { SPECS } from "./tools";
 import type { Env } from "./types";
@@ -29,10 +30,13 @@ export async function mcp(request: Request, env: Env): Promise<Response> {
 
   server.registerTool(
     "get_agent",
-    { description: "Get one agent's full definition, including its instructions.", inputSchema: { name: z.string() } },
+    {
+      description: "Get one agent's full definition, including its instructions and the lessons it keeps, each with its source.",
+      inputSchema: { name: z.string() },
+    },
     async ({ name }) => {
       const agent = await getAgent(env, name);
-      return agent ? json(agent) : fail(`No agent named ${name}.`);
+      return agent ? json({ ...agent, lessons: await lessons(env, name) }) : fail(`No agent named ${name}.`);
     },
   );
 
@@ -40,7 +44,7 @@ export async function mcp(request: Request, env: Env): Promise<Response> {
   server.registerTool(
     "save_agent",
     {
-      description: `Create or replace an agent. The agent runs an LLM tool loop in a Cloudflare Worker: it may call the enabled tools up to max_steps times, then writes a markdown report. schedule is a five-field UTC cron, or null to run only on demand. budget is the USD ceiling per run. auth { host, secret } makes fetch_page send the named Worker secret as a Bearer token to that exact https host and to no other. reason_model adds a second stage: the agent's model collects and dedups, then that model writes the report as an analyst (mechanism, where it breaks, transfer, next step) within the same budget; turn memory on with it so it can name repeats, and put instructions meant only for the analyst after a line starting \"For the analyst:\". Available tools:\n${tools}`,
+      description: `Create or replace an agent. The agent runs an LLM tool loop in a Cloudflare Worker: it may call the enabled tools up to max_steps times, then writes a markdown report. schedule is a five-field UTC cron, or null to run only on demand. budget is the USD ceiling per run. auth { host, secret } makes fetch_page send the named Worker secret as a Bearer token to that exact https host and to no other. reason_model adds a second stage: the agent's model collects and dedups, then that model writes the report as an analyst (mechanism, where it breaks, transfer, next step) within the same budget; turn memory on with it so it keeps lessons from the owner's verdicts and names repeats from its recent items, and put instructions meant only for the analyst after a line starting \"For the analyst:\". Available tools:\n${tools}`,
       inputSchema: {
         ...AgentInput.shape,
         schedule: AgentInput.shape.schedule.default(null),
@@ -74,7 +78,7 @@ export async function mcp(request: Request, env: Env): Promise<Response> {
   server.registerTool(
     "get_run",
     {
-      description: "Get a run's status, cost, report, step trace, and the report's items with the owner's verdict on each.",
+      description: "Get a run's status, cost, report, step trace, and the report's items with each one's proposed action, its basis and the owner's verdict on it.",
       inputSchema: { id: z.number().int() },
     },
     async ({ id }) => {
@@ -88,9 +92,9 @@ export async function mcp(request: Request, env: Env): Promise<Response> {
       const marks = marked.results as { item: number; verdict: string; note: string | null }[];
       const items =
         found.status === "ok" && found.output && found.output !== "NOTHING"
-          ? reportItems(found.output).map((title, i) => {
+          ? reportItems(found.output).map(({ title, action, because }, i) => {
               const mark = marks.find((m) => m.item === i + 1);
-              return { item: i + 1, title, verdict: mark?.verdict ?? null, note: mark?.note ?? null };
+              return { item: i + 1, title, action, because, verdict: mark?.verdict ?? null, note: mark?.note ?? null };
             })
           : [];
       return json({ ...found, items, steps: steps.results });
@@ -101,17 +105,19 @@ export async function mcp(request: Request, env: Env): Promise<Response> {
     "rate_item",
     {
       description:
-        "Record the owner's verdict on one item of a run's report: acted when they used it, noise when it was not worth their time. The agent's analyst reads its recent verdicts on later runs, so only agents with a reason_model learn from them. item is the number get_run lists; note is one optional line saying why.",
+        "Record the owner's decision on one item of a run's report: approved when the item and its proposed action are right, rejected when the item matters but the action is wrong, noise when it was not worth their time (acted is read as approved). Approving records the owner's yes; watchd never carries out the action. The agent's analyst reads its recent verdicts on later runs, so only agents with a reason_model learn from them. item is the number get_run lists; note is one optional line saying why.",
       inputSchema: {
         run: z.number().int(),
         item: z.number().int().min(1).default(1),
-        verdict: z.enum(VERDICTS),
+        // acted was the name for approved before decision cards; scripts written then keep working.
+        verdict: z.enum([...VERDICTS, "acted"]),
         note: z.string().max(300).optional(),
       },
     },
     async ({ run, item, verdict, note }) => {
-      const title = await rate(env, run, item, verdict, note);
-      return title ? json({ run, item, title, verdict }) : fail(`Run ${run} has no report item ${item}.`);
+      const decided = verdict === "acted" ? "approved" : verdict;
+      const title = await rate(env, run, item, decided, note);
+      return title ? json({ run, item, title, verdict: decided }) : fail(`Run ${run} has no report item ${item}.`);
     },
   );
 

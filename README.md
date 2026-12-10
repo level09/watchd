@@ -45,9 +45,16 @@ model fetches, filters and dedups, then the reasoning model writes the report as
 analyst (mechanism, where it breaks, what it means for you, one next step) within
 the same budget. Tell it who you are with `wrangler secret put OWNER_CONTEXT`.
 
-Reports from a reasoning model carry two buttons per item on the dashboard, **acted**
-and noise (`rate_item` over MCP, with an optional note). The agent's analyst reads
-its last 20 verdicts on every later run, so its reports move toward what you used.
+Each item of a reasoning model's report proposes one action and lands in the
+dashboard's **Needs you** inbox as a card: approve, reject (it matters, the action is
+wrong) or noise, with an optional note (`rate_item` over MCP). Approving records your
+yes; watchd never carries the action out. The agent's analyst reads its last 20
+verdicts on every later run, so its reports move toward what you approve.
+Each card also says why: a quote from your instructions, a past verdict or a lesson,
+and is flagged when that does not check out. With memory on, an agent keeps
+**lessons**, each citing you or the verdicts it came from; the analyst can propose
+them from your verdicts only, never from pages it read. You see and edit them on
+the agent's page.
 
 ## Examples
 

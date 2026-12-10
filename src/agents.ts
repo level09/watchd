@@ -92,10 +92,10 @@ export async function saveAgent(env: Env, a: Agent) {
     .run();
 }
 
-// Runs stay as history; the agent's notes and seen keys go with it.
+// Runs stay as history; the agent's lessons, old notes and seen keys go with it.
 export async function deleteAgent(env: Env, name: string) {
   await env.DB.batch(
-    ["agents", "memory", "seen"].map((t) =>
+    ["agents", "lessons", "memory", "seen"].map((t) =>
       env.DB.prepare(`DELETE FROM ${t} WHERE ${t === "agents" ? "name" : "agent"} = ?`).bind(name),
     ),
   );

@@ -38,15 +38,17 @@ it("lets an MCP client create, queue and inspect agents", async () => {
 
   // A queued run has nothing to rate; a finished report is rated by item number and get_run shows the mark.
   const rateItem = (args: object) => rpc("tools/call", { name: "rate_item", arguments: { run: queued.id, ...args } });
-  expect((await rateItem({ verdict: "acted" })).result.isError).toBe(true);
-  await env.DB.prepare("UPDATE runs SET status = 'ok', cost = 0.01, output = '### One\nbody\n### Two\nbody' WHERE id = ?").bind(queued.id).run();
+  expect((await rateItem({ verdict: "approved" })).result.isError).toBe(true);
+  await env.DB.prepare("UPDATE runs SET status = 'ok', cost = 0.01, output = '### One\nbody\n**Action:** do it\n### Two\nbody' WHERE id = ?").bind(queued.id).run();
   expect(JSON.parse((await rateItem({ item: 2, verdict: "noise", note: "have it" })).result.content![0].text)).toMatchObject({ title: "Two", verdict: "noise" });
   expect((await rateItem({ item: 3, verdict: "noise" })).result.isError).toBe(true);
+  // acted, the old name for approved, still works for scripts written before decision cards.
+  expect(JSON.parse((await rateItem({ item: 1, verdict: "acted" })).result.content![0].text)).toMatchObject({ verdict: "approved" });
   expect((await rateItem({ item: 1, verdict: "meh" })).result.isError).toBe(true);
   const rated = JSON.parse((await rpc("tools/call", { name: "get_run", arguments: { id: queued.id } })).result.content![0].text);
   expect(rated.items).toEqual([
-    { item: 1, title: "One", verdict: null, note: null },
-    { item: 2, title: "Two", verdict: "noise", note: "have it" },
+    { item: 1, title: "One", action: "do it", because: null, verdict: "approved", note: null },
+    { item: 2, title: "Two", action: null, because: null, verdict: "noise", note: "have it" },
   ]);
 
   const bad = await rpc("tools/call", { name: "save_agent", arguments: { name: "Bad Name", prompt: "x" } });
