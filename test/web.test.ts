@@ -158,7 +158,7 @@ it("lists undecided items of recent analysed reports as decision cards until the
     )
       .bind(who, slot, output, started)
       .first<number>("id");
-  const id = await ins("inboxed", 30, "### Card one\nfacts\n**Action:** email the maintainer\n### Card two\nmore facts");
+  const id = await ins("inboxed", 30, "### Card one\nfacts\n**Action:** email the maintainer\n**Urgency:** interrupt\n### Card two\nmore facts\n### Card three\n**Action:** try it");
   await ins("inboxed", 31, "### Too old\nx", "-15 days");
   await ins("single", 32, "### Single stage\nx");
   const home = async () => (await req("/", { headers: { cookie } })).text();
@@ -168,12 +168,11 @@ it("lists undecided items of recent analysed reports as decision cards until the
   expect(inbox).toContain("<h3>Card one</h3>");
   expect(inbox).toContain('<span class="k">Proposed</span> email the maintainer');
   expect(inbox).not.toContain("**Action:**");
-  expect(inbox).toContain("No action proposed.");
   expect(inbox).toContain("No basis given.");
-  // An item without an action is for information: Useful or Noise, nothing to reject.
-  const fyi = inbox.slice(inbox.indexOf("<h3>Card two</h3>"));
-  expect(fyi).toContain(">Useful</button>");
-  expect(fyi).not.toContain(":rejected");
+  expect(inbox).toContain(`id="d${id}-1"`);
+  expect(inbox).toContain('<span class="tag warn">interrupt</span>');
+  // An item that proposes nothing has nothing to decide.
+  expect(inbox).not.toContain("Card two");
   expect(inbox).not.toContain("Too old");
   expect(inbox).not.toContain("Single stage");
 
@@ -182,7 +181,7 @@ it("lists undecided items of recent analysed reports as decision cards until the
   expect(await env.DB.prepare("SELECT verdict, note FROM verdicts WHERE run_id = ? AND item = 1").bind(id).first()).toEqual({ verdict: "rejected", note: "wrong person" });
   html = await home();
   expect(html).not.toContain("<h3>Card one</h3>");
-  expect(html).toContain("<h3>Card two</h3>");
+  expect(html).toContain("<h3>Card three</h3>");
 });
 
 it("shows each card's basis, flags one that cites nothing real, and hides it on public pages", async () => {
@@ -195,7 +194,7 @@ it("shows each card's basis, flags one that cites nothing real, and hides it on 
   await env.DB.prepare(
     "INSERT INTO runs (agent, slot, day, status, reserved, cost, output) VALUES ('grounded', 41, '2026-12-02', 'ok', 0.05, 0.01, ?)",
   )
-    .bind(`### Real\n**Because:** "favour self-hosted" and v${prior}.1\n### Made up\n**Because:** "favour cloud"`)
+    .bind(`### Real\n**Action:** try it\n**Because:** "favour self-hosted" and v${prior}.1\n**Urgency:** interrupt, it matters\n### Made up\n**Action:** try it\n**Because:** "favour cloud"`)
     .run();
   const html = await (await req("/", { headers: { cookie } })).text();
   const card = (title: string) => html.slice(html.indexOf(`<h3>${title}</h3>`), html.indexOf("</article>", html.indexOf(`<h3>${title}</h3>`)));
@@ -205,6 +204,7 @@ it("shows each card's basis, flags one that cites nothing real, and hides it on 
   const pub = await (await req("/p/grounded")).text();
   expect(pub).toContain("Real");
   expect(pub).not.toContain("self-hosted");
+  expect(pub).not.toContain("it matters");
 });
 
 it("lets the owner add, edit and delete an agent's lessons, and shows old notes read-only", async () => {

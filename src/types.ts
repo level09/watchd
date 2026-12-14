@@ -20,6 +20,8 @@ export interface Env {
   DAILY_CAP_USD: string;
   EMAIL_FROM?: string;
   NOTIFY_EMAIL?: string;
+  /** The dashboard's address, e.g. https://watchd.example.workers.dev, so an alert can link to its decision card. */
+  DASHBOARD_URL?: string;
   /** Who the reports are for; a secret, because it names private work. */
   OWNER_CONTEXT?: string;
 }

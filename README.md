@@ -6,8 +6,8 @@ hard spend cap. One Cloudflare Worker, D1, Browser Run, and OpenRouter.
 An agent is a prompt, a schedule, a budget, and a set of tools. When it is due,
 watchd runs a tool loop: the model fetches pages, renders JavaScript sites,
 searches, and checks which items it has already reported, then writes a markdown
-report. Reports show on the dashboard, optionally by email, and on a public page
-for agents marked public.
+report. Reports show on the dashboard and on a public page for agents marked
+public. Email is for what cannot wait: only items marked `**Urgency:** interrupt`.
 
 ## Tools
 
@@ -43,7 +43,8 @@ token to that exact host over https, never to any other host or across a redirec
 Set a reasoning model on an agent to split the run in two: the agent's own cheap
 model fetches, filters and dedups, then the reasoning model writes the report as an
 analyst (mechanism, where it breaks, what it means for you, one next step) within
-the same budget. Tell it who you are with `wrangler secret put OWNER_CONTEXT`.
+the same budget. Tell it who you are with `wrangler secret put OWNER_CONTEXT`; only
+calls without tools see it, so a page the collector reads cannot pull it out.
 
 Each item of a reasoning model's report proposes one action and lands in the
 dashboard's **Needs you** inbox as a card: approve, reject (it matters, the action is
@@ -51,7 +52,9 @@ wrong) or noise, with an optional note (`rate_item` over MCP). Approving records
 yes; watchd never carries the action out. The agent's analyst reads its last 20
 verdicts on every later run, so its reports move toward what you approve.
 Each card also says why: a quote from your instructions, a past verdict or a lesson,
-and is flagged when that does not check out. With memory on, an agent keeps
+and is flagged when that does not check out. An analyst marks each item interrupt
+or suggest; an interrupt is emailed only when its basis checks out and every link in
+it is one the collector found, so most weeks stay quiet. With memory on, an agent keeps
 **lessons**, each citing you or the verdicts it came from; the analyst can propose
 them from your verdicts only, never from pages it read. You see and edit them on
 the agent's page.
@@ -109,6 +112,7 @@ npx wrangler secret put RUN_TOKEN    # 24+ characters
 ```
 
 For email, set `NOTIFY_EMAIL` and `EMAIL_FROM` (an address on a domain with
-Cloudflare Email Sending) in `wrangler.jsonc`.
+Cloudflare Email Sending) in `wrangler.jsonc`, and `DASHBOARD_URL` so each alert
+links to its card.
 
 The previous Go CLI is preserved at the `go-final` tag.

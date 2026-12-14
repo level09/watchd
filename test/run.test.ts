@@ -27,7 +27,8 @@ it("loops through tools, dedups with seen, settles the summed cost and learns no
   // A lesson without a verdict behind it is dropped, and the old free-form memory is never written.
   expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM lessons WHERE agent = 'jobs'").first("n")).toBe(0);
   expect(await env.DB.prepare("SELECT body FROM memory WHERE agent = 'jobs'").first("body")).toBeNull();
-  expect(t.send).toHaveBeenCalledWith(expect.objectContaining({ subject: "[watchd] jobs 2026-10-01" }));
+  // A report that interrupts nobody waits on the dashboard.
+  expect(t.send).not.toHaveBeenCalled();
 });
 
 it("refuses a duplicate slot and a run that would break the daily cap", async () => {
@@ -240,7 +241,8 @@ it("hands new findings to the reasoning model with the owner context, and keeps 
   expect((await steps(q.id)).map((s) => s.tool)).toEqual(["model", "seen", "model", "analyst", "lessons"]);
   const [collector, , analyst] = t.bodies as { model: string; tools?: unknown; messages: { content: string }[] }[];
   // The collector gets no lessons; the analyst gets the brief, only the unseen finding, cited verdicts, lessons, recent items and the owner.
-  expect(collector.messages[0].content).toContain("<owner>\nBuilds agents on Workers.\n</owner>");
+  // The collector runs tools on the open web, so it never sees the owner's private context.
+  expect(collector.messages[0].content).not.toContain("<owner>");
   expect(collector.messages[1].content).not.toContain("===MEMORY===");
   expect(collector.messages[1].content).not.toContain("<lessons>");
   expect(collector.messages[1].content).toMatch(/Find new Go jobs\.$/);
@@ -294,16 +296,16 @@ it("replays the owner's verdicts on an agent's report items to its analyst, insi
   const elsewhere = await go(other, 7);
 
   expect(reportItems("# Week 41\n### [Alpha](https://x.test/a)\nbody\n### Beta\nbody")).toEqual([
-    { title: "[Alpha](https://x.test/a)", body: "body", action: null, because: null },
-    { title: "Beta", body: "body", action: null, because: null },
+    { title: "[Alpha](https://x.test/a)", body: "body", action: null, because: null, urgent: false },
+    { title: "Beta", body: "body", action: null, because: null, urgent: false },
   ]);
-  expect(reportItems("Just one line.\nMore.")).toEqual([{ title: "Just one line.", body: "More.", action: null, because: null }]);
+  expect(reportItems("Just one line.\nMore.")).toEqual([{ title: "Just one line.", body: "More.", action: null, because: null, urgent: false }]);
   // Each item owns the text up to the next heading; the analyst's Action line comes out as its proposal.
   expect(
     reportItems("Intro\n## Picks\n### A\n1.2k stars\n**Mechanism:** m\n**Action:** try it on **x**\n**Because:** v3.1\n\n## Skipped\nnone\n### B\nb"),
   ).toEqual([
-    { title: "A", body: "1.2k stars\n**Mechanism:** m", action: "try it on **x**", because: "v3.1" },
-    { title: "B", body: "b", action: null, because: null },
+    { title: "A", body: "1.2k stars\n**Mechanism:** m", action: "try it on **x**", because: "v3.1", urgent: false },
+    { title: "B", body: "b", action: null, because: null, urgent: false },
   ]);
   expect(await rate(t.env, first, 1, "noise")).toBe("[Alpha](https://x.test/a)");
   expect(await rate(t.env, first, 1, "approved")).toBe("[Alpha](https://x.test/a)"); // a second verdict replaces the first
@@ -321,4 +323,45 @@ it("replays the owner's verdicts on an agent's report items to its analyst, insi
   expect((t.bodies[1] as typeof analyst).messages[1].content).not.toContain("<verdicts>");
   expect(t.bodies).toHaveLength(6);
   expect(await run(second)).toMatchObject({ status: "ok", cost: expect.closeTo(0.012), output: "### Gamma" });
+});
+
+it("emails only interrupts, and for an analyst only those grounded in the owner's words and linked to what the collector found", async () => {
+  const a = await agent("alerts", { reason_model: "big/analyst", prompt: "Watch releases.\n\nFor the analyst: flag what breaks my deploys." });
+  const t = setup(
+    [
+      final("- v2 https://rel.test/2 drops Node 20\n- v3 https://rel.test/3 renames a flag"),
+      final(
+        [
+          '### [v2](https://rel.test/2)\nx\n**Action:** pin v1.\n**Because:** "flag what breaks my deploys"\n**Urgency:** interrupt, deploys fail on Monday',
+          '### [v9](https://made.up/9)\nx\n**Action:** upgrade.\n**Because:** "flag what breaks my deploys"\n**Urgency:** interrupt',
+          '### [v3](https://rel.test/3)\nx\n**Action:** rename it.\n**Because:** "something I never said"\n**Urgency:** interrupt',
+          '### [v3 docs](https://rel.test/3)\nx\n**Action:** read them.\n**Because:** "flag what breaks my deploys"\n**Urgency:** suggest',
+        ].join("\n"),
+      ),
+    ],
+    { DASHBOARD_URL: "https://dash.test/" },
+  );
+  const q = await enqueue(t.env, a, Date.UTC(2026, 11, 14, 7));
+  if (q.status !== "queued") throw new Error("not queued");
+  await execute(t.env, q.id);
+
+  expect(t.send).toHaveBeenCalledTimes(1);
+  const mail = t.send.mock.calls[0][0] as { subject: string; text: string };
+  expect(mail.subject).toBe("[watchd] alerts: v2");
+  expect(mail.text).toContain("**Action:** pin v1.");
+  expect(mail.text).toContain(`Decide: https://dash.test/#d${q.id}-1`);
+  expect(mail.text).not.toContain("v9");
+  expect(mail.text).not.toContain("rename it");
+  expect(mail.text).not.toContain("read them");
+  expect(await env.DB.prepare("SELECT output FROM steps WHERE run_id = ? AND tool = 'alert'").bind(q.id).first("output")).toBe(
+    "emailed 1, held 2 that did not check out",
+  );
+
+  // A single-stage agent has no basis to check, so its own interrupt line is enough.
+  const solo = await agent("solo");
+  const s = setup([final("**Price dropped** https://shop.test/1\n**Urgency:** interrupt")]);
+  const r = await enqueue(s.env, solo, Date.UTC(2026, 11, 14, 8));
+  if (r.status !== "queued") throw new Error("not queued");
+  await execute(s.env, r.id);
+  expect(s.send).toHaveBeenCalledWith(expect.objectContaining({ subject: "[watchd] solo: Price dropped" }));
 });

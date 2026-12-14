@@ -206,19 +206,16 @@ async function dashboard(env: Env, query: URLSearchParams) {
       : '<small>No basis given.</small> <span class="tag warn">not verified</span>';
   const inbox = (decided.results as Run[])
     .flatMap((r) => reportItems(r.output!).map((it, n) => ({ run: r, n: n + 1, ...it })))
-    .filter((d) => !marks.has(`${d.run.id}:${d.n}`))
+    // An item that proposes nothing has nothing to decide; it stays in its report.
+    .filter((d) => !marks.has(`${d.run.id}:${d.n}`) && d.action && !/^none\b/i.test(d.action))
     .map((d) => {
-      // An item that proposes nothing is worth knowing or not; there is no action to approve or reject.
-      const fyi = !d.action || /^none\b/i.test(d.action);
-      const choices = fyi
-        ? [["approved", "Useful", ""], ["noise", "Noise", "ghost"]]
-        : [["approved", "Approve", ""], ["rejected", "Reject", "ghost"], ["noise", "Noise", "ghost"]];
-      return `<article class="decision card">
+      const choices = [["approved", "Approve", ""], ["rejected", "Reject", "ghost"], ["noise", "Noise", "ghost"]];
+      return `<article class="decision card" id="d${d.run.id}-${d.n}">
         <h3>${inline(d.title)}</h3>
-        <p class="meta"><a href="/agents/${d.run.agent}">${esc(d.run.agent)}</a> · ${when(d.run.started_at)}</p>
+        <p class="meta"><a href="/agents/${d.run.agent}">${esc(d.run.agent)}</a> · ${when(d.run.started_at)}${d.urgent ? ' · <span class="tag warn">interrupt</span>' : ""}</p>
         ${d.body ? `<div class="md">${markdown(d.body)}</div>` : ""}
-        <div class="ask${fyi ? " fyi" : ""}">
-          <p><span class="k">${fyi ? "For your information" : "Proposed"}</span> ${fyi ? "No action proposed." : inline(d.action!)}</p>
+        <div class="ask">
+          <p><span class="k">Proposed</span> ${inline(d.action!)}</p>
           <p class="because"><span class="k">Because</span> ${basis(d.run.agent, d.because)}</p>
           <form class="decide" method="post" action="/runs/${d.run.id}/verdict"><input type="hidden" name="back" value="inbox">
             ${choices.map(([v, label, cls]) => `<button${cls ? ` class="${cls}"` : ""} name="v" value="${d.n}:${v}">${label}</button>`).join("")}
@@ -405,8 +402,8 @@ async function publicPage(env: Env, agent: Agent) {
     .bind(agent.name)
     .all<{ output: string; started_at: string }>();
   const reports = results
-    // Because lines quote the brief and the owner's private context; they are for the owner only.
-    .map((r) => `<article class="card"><span class="k">${esc(r.started_at)} UTC</span><div class="md">${markdown(r.output.replace(/^[ \t]*\*\*Because:\*\*.*$\n?/gm, ""))}</div></article>`)
+    // Because and Urgency lines quote the brief and the owner's private context; they are for the owner only.
+    .map((r) => `<article class="card"><span class="k">${esc(r.started_at)} UTC</span><div class="md">${markdown(r.output.replace(/^[ \t]*\*\*(?:Because|Urgency):\*\*.*$\n?/gm, ""))}</div></article>`)
     .join("");
   return page(
     agent.name,
@@ -474,7 +471,7 @@ button.ghost{background:var(--card);color:var(--ink)}button:hover,.button:hover{
 .lessons{display:grid;gap:14px;padding:18px 20px}.lesson{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.lesson input{flex:1 1 260px;width:auto}
 select{font:inherit;padding:8px 10px;border-radius:10px;border:1.5px solid var(--line);background:var(--paper);color:var(--ink)}
 pre.old{border-left-color:var(--line);background:var(--rail);color:var(--ink-2)}
-.ask{margin-top:16px;padding:14px 16px;border:2px solid var(--ink);border-radius:12px;background:#fff6dc}.ask.fyi{border-color:var(--line);background:var(--rail)}
+.ask{margin-top:16px;padding:14px 16px;border:2px solid var(--ink);border-radius:12px;background:#fff6dc}
 .ask>p:first-child{font-weight:600}.ask .k{margin-right:6px}
 .decide{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.decide input{flex:1 1 220px;width:auto;padding:6px 12px;font-size:.9rem}
 button.bad{border-color:var(--coral);color:var(--coral-ink)}button.bad:hover{box-shadow:2px 2px 0 var(--coral)}
