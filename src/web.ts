@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { type Agent, AgentInput, deleteAgent, getAgent, listAgents, saveAgent, TOOL_NAMES } from "./agents";
 import { esc, inline, markdown } from "./markdown";
 import { mcp } from "./mcp";
-import { AREAS, dropLesson, grounded, lessons, saveLesson } from "./memory";
+import { AREAS, dropLesson, grounded, lessons, OWNER_MAX, ownerText, saveLesson, saveOwner } from "./memory";
 import { enqueue, rate, reportItems, VERDICTS } from "./run";
 import { SPECS } from "./tools";
 import type { Env } from "./types";
@@ -68,6 +68,11 @@ export async function handle(request: Request, env: Env): Promise<Response> {
   if (pathname === "/logout" && method === "POST")
     return redirect("/", "watchd=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0");
   if (pathname === "/agents/new" && method === "GET") return agentPage(env, null);
+  if (pathname === "/owner" && method === "GET") return ownerPage(env, url.searchParams.has("saved"));
+  if (pathname === "/owner" && method === "POST") {
+    const text = String((await request.formData()).get("text") ?? "");
+    return (await saveOwner(env, text)) ? redirect("/owner?saved") : ownerPage(env, false, `Write something, up to ${OWNER_MAX.toLocaleString("en")} characters.`, text);
+  }
   if (pathname === "/agents" && method === "POST") return submitAgent(env, await request.formData());
 
   const lesson = /^\/agents\/([a-z0-9-]+)\/lessons(?:\/(\d{1,9}))?$/.exec(pathname);
@@ -191,7 +196,7 @@ async function dashboard(env: Env, query: URLSearchParams) {
        UNION ALL SELECT agent, 'l' || id FROM lessons`,
     ),
   ]);
-  const agents = await listAgents(env);
+  const [agents, me] = await Promise.all([listAgents(env), ownerText(env)]);
   const last = new Map((latest.results as Run[]).map((r) => [r.agent, r]));
   const trace = new Map<number, Step[]>();
   for (const s of steps.results as Step[]) trace.set(s.run_id, [...(trace.get(s.run_id) ?? []), s]);
@@ -202,7 +207,7 @@ async function dashboard(env: Env, query: URLSearchParams) {
   const prompts = new Map(agents.map((a) => [a.name, a.prompt]));
   const basis = (agent: string, because: string | null) =>
     because
-      ? `${inline(because)}${grounded(because, [prompts.get(agent) ?? "", env.OWNER_CONTEXT ?? ""], citable.get(agent) ?? new Set()) ? "" : ' <span class="tag warn">not verified</span>'}`
+      ? `${inline(because)}${grounded(because, [prompts.get(agent) ?? "", me], citable.get(agent) ?? new Set()) ? "" : ' <span class="tag warn">not verified</span>'}`
       : '<small>No basis given.</small> <span class="tag warn">not verified</span>';
   const inbox = (decided.results as Run[])
     .flatMap((r) => reportItems(r.output!).map((it, n) => ({ run: r, n: n + 1, ...it })))
@@ -284,7 +289,7 @@ async function dashboard(env: Env, query: URLSearchParams) {
   const active = runs.filter((r) => r.status === "queued" || r.status === "running").length;
   return page(
     "watchd",
-    `${bar("", `<a class="button" href="/agents/new">New agent</a>
+    `${bar("", `<a class="button ghost" href="/owner">About you</a><a class="button" href="/agents/new">New agent</a>
       <form method="post" action="/logout"><button class="ghost">Sign out</button></form>`)}
     <main class="wrap">${banner}
     <div class="status">
@@ -361,6 +366,25 @@ async function agentPage(env: Env, existing: Agent | null, error = "", draft?: A
       <form method="post" action="/agents/${existing.name}/delete"><label class="opt"><input type="checkbox" required><span><small>I want to delete this agent</small></span></label><button class="ghost bad">Delete</button></form></div>`
         : ""
     }</main>`,
+  );
+}
+
+// Private like everything behind RUN_TOKEN, and never on a public page: it names the owner's work.
+async function ownerPage(env: Env, saved: boolean, error = "", draft?: string) {
+  const { results } = await env.DB.prepare("SELECT text, at FROM owner ORDER BY id DESC LIMIT 10").all<{ text: string; at: string }>();
+  const [now, ...older] = results;
+  return page(
+    "About you",
+    `${bar("about you")}<main class="wrap narrow">
+    <h1>About you</h1>
+    ${error ? `<p class="notice err">${esc(error)}</p>` : saved ? '<p class="notice">Saved. Every analyst reads this from its next run.</p>' : ""}
+    <p><small>Who you are, what you work on now and how to judge for you. Analysts and agents without tools read it; collectors that read the web never do. A card's Because may quote it.</small></p>
+    <form class="agent panel" method="post" action="/owner">
+      <label>Your words <small>${now ? `saved ${when(now.at)}` : "not written yet"}, up to ${OWNER_MAX.toLocaleString("en")} characters</small><textarea name="text" rows="24" maxlength="${OWNER_MAX}" required>${esc(draft ?? now?.text ?? "")}</textarea></label>
+      <button>Save</button>
+    </form>
+    ${older.length ? `<h2>Earlier versions</h2>${older.map((o) => `<details class="sub"><summary>${when(o.at)}</summary><pre class="old">${esc(o.text)}</pre></details>`).join("")}` : ""}
+    </main>`,
   );
 }
 
@@ -458,7 +482,7 @@ details.sub{margin:16px 0 6px}details.sub>summary{cursor:pointer;font:400 .78rem
 .trace li{margin:3px 0;overflow-wrap:anywhere}.trace li::marker{color:var(--ink-3)}
 pre{white-space:pre-wrap;word-break:break-word;font:.85rem/1.6 var(--mono);margin:14px 0 4px;padding:12px 14px;border:1.5px solid var(--coral);background:#fbeee6;border-radius:8px;color:var(--coral-ink)}
 button,.button{display:inline-flex;align-items:center;white-space:nowrap;font:700 .85rem var(--mono);padding:7px 14px;border-radius:999px;border:2px solid var(--ink);background:var(--ink);color:var(--card);cursor:pointer;text-decoration:none}
-button.ghost{background:var(--card);color:var(--ink)}button:hover,.button:hover{box-shadow:2px 2px 0 var(--ink);transform:translate(-1px,-1px)}
+button.ghost,.button.ghost{background:var(--card);color:var(--ink)}button:hover,.button:hover{box-shadow:2px 2px 0 var(--ink);transform:translate(-1px,-1px)}
 .rate{margin:18px 0 6px;padding-top:12px;border-top:1.5px solid var(--line);display:grid;gap:8px}.rate p{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.rate span{margin-right:auto;flex:1 1 200px;overflow-wrap:anywhere}
 .rate button{padding:4px 12px}button[aria-pressed=true]{background:var(--mint)}button[value*=noise][aria-pressed=true]{background:var(--yellow)}button[value*=rejected][aria-pressed=true]{background:#fbeee6;border-color:var(--coral);color:var(--coral-ink)}
 .decision{padding:18px 22px;margin-bottom:18px}.decision h3{font:800 1.25rem/1.3 var(--sans);margin:0;text-wrap:balance}.decision .md{margin-top:10px;font-size:.95rem;color:var(--ink-2)}.decision .md strong{color:var(--ink)}

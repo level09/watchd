@@ -238,3 +238,28 @@ it("lets the owner add, edit and delete an agent's lessons, and shows old notes 
   expect(html).not.toContain("Remote or Berlin.");
   expect(html).toContain("Edited by me.");
 });
+
+it("keeps the owner's words private, versioned and capped, and lets a card quote them", async () => {
+  const cookie = await signIn();
+  expect((await req("/owner")).status).toBe(401);
+  const save = (text: string) => req("/owner", { method: "POST", headers: { cookie }, body: form({ text }) });
+  expect((await save("I bake <b>bread</b>.")).headers.get("location")).toBe("/owner?saved");
+  await save("I run a small bakery and watch flour prices.");
+  expect((await save("  ")).status).toBe(200);
+  const big = await save("x".repeat(20_001));
+  expect(await big.text()).toContain("up to 20,000 characters");
+
+  const html = await (await req("/owner?saved", { headers: { cookie } })).text();
+  expect(html).toContain(">I run a small bakery and watch flour prices.</textarea>");
+  expect(html).toContain("Earlier versions");
+  expect(html).toContain("I bake &#60;b&#62;bread&#60;/b&#62;.");
+
+  await agent("quoting", { reason_model: "big/analyst", public: true });
+  await env.DB.prepare("INSERT INTO runs (agent, slot, day, status, reserved, cost, output) VALUES ('quoting', 50, '2026-12-03', 'ok', 0.05, 0.01, ?)")
+    .bind('### Lead\n**Action:** read it\n**Because:** "watch flour prices"')
+    .run();
+  const home = await (await req("/", { headers: { cookie } })).text();
+  const card = home.slice(home.indexOf("<h3>Lead</h3>"), home.indexOf("</article>", home.indexOf("<h3>Lead</h3>")));
+  expect(card).not.toContain("not verified");
+  expect(await (await req("/p/quoting")).text()).not.toContain("flour");
+});

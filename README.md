@@ -43,8 +43,10 @@ token to that exact host over https, never to any other host or across a redirec
 Set a reasoning model on an agent to split the run in two: the agent's own cheap
 model fetches, filters and dedups, then the reasoning model writes the report as an
 analyst (mechanism, where it breaks, what it means for you, one next step) within
-the same budget. Tell it who you are with `wrangler secret put OWNER_CONTEXT`; only
-calls without tools see it, so a page the collector reads cannot pull it out.
+the same budget. Tell it who you are on the dashboard's **About you** page (or
+`save_owner` over MCP): your work, goals and how to judge for you, up to 20,000
+characters, with earlier versions kept. Only calls without tools see it, so a page
+the collector reads cannot pull it out.
 
 Each item of a reasoning model's report proposes one action and lands in the
 dashboard's **Needs you** inbox as a card: approve, reject (it matters, the action is

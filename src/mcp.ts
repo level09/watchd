@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { AgentInput, getAgent, listAgents, saveAgent, TOOL_NAMES } from "./agents";
-import { lessons } from "./memory";
+import { lessons, OWNER_MAX, ownerText, saveOwner } from "./memory";
 import { enqueue, rate, reportItems, VERDICTS } from "./run";
 import { SPECS } from "./tools";
 import type { Env } from "./types";
@@ -38,6 +38,21 @@ export async function mcp(request: Request, env: Env): Promise<Response> {
       const agent = await getAgent(env, name);
       return agent ? json({ ...agent, lessons: await lessons(env, name) }) : fail(`No agent named ${name}.`);
     },
+  );
+
+  server.registerTool(
+    "get_owner",
+    { description: "Get the owner's own words about themselves (work, goals, how to judge for them) that every analyst reads." },
+    async () => json({ text: await ownerText(env) }),
+  );
+
+  server.registerTool(
+    "save_owner",
+    {
+      description: `Replace the owner's words with a new version; earlier versions are kept. Analysts and tool-free agents read it on their next run, and a card's Because may quote it. Up to ${OWNER_MAX} characters. Only save text the owner wrote or approved.`,
+      inputSchema: { text: z.string() },
+    },
+    async ({ text }) => ((await saveOwner(env, text)) ? json({ saved: true }) : fail(`The text must be non-empty and at most ${OWNER_MAX} characters.`)),
   );
 
   const tools = TOOL_NAMES.map((t) => `${t}: ${SPECS[t].description}`).join("\n");

@@ -26,7 +26,7 @@ it("lets an MCP client create, queue and inspect agents", async () => {
   expect(init.result).toMatchObject({ serverInfo: { name: "watchd" } });
 
   const { result } = await rpc("tools/list");
-  expect(result.tools!.map((t) => t.name).sort()).toEqual(["get_agent", "get_run", "list_agents", "list_runs", "rate_item", "run_agent", "save_agent"]);
+  expect(result.tools!.map((t) => t.name).sort()).toEqual(["get_agent", "get_owner", "get_run", "list_agents", "list_runs", "rate_item", "run_agent", "save_agent", "save_owner"]);
 
   await rpc("tools/call", { name: "save_agent", arguments: { name: "via-mcp", prompt: "Say hi." } });
   expect(await getAgent(env, "via-mcp")).toMatchObject({ budget: 0.05, tools: ["fetch_page", "seen"], schedule: null });
@@ -53,4 +53,11 @@ it("lets an MCP client create, queue and inspect agents", async () => {
 
   const bad = await rpc("tools/call", { name: "save_agent", arguments: { name: "Bad Name", prompt: "x" } });
   expect(bad.result.isError).toBe(true);
+});
+
+it("reads and replaces the owner's words over MCP", async () => {
+  const text = (r: Awaited<ReturnType<typeof rpc>>) => r.result.content![0].text;
+  expect((await rpc("tools/call", { name: "save_owner", arguments: { text: "x".repeat(20_001) } })).result.isError).toBe(true);
+  await rpc("tools/call", { name: "save_owner", arguments: { text: "Runs a studio." } });
+  expect(JSON.parse(text(await rpc("tools/call", { name: "get_owner", arguments: {} })))).toEqual({ text: "Runs a studio." });
 });

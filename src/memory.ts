@@ -58,11 +58,26 @@ export function proposals(text: string, shown: Set<string>, known: string[]) {
   return { kept, dropped };
 }
 
+// The owner's words reach every analyst call; the cap keeps that cost bounded (20,000 characters is about 5,000 tokens).
+export const OWNER_MAX = 20_000;
+
+/** The owner's own words about themselves: the newest saved version, or "" before the first save. */
+export const ownerText = async (env: Env) =>
+  (await env.DB.prepare("SELECT text FROM owner ORDER BY id DESC LIMIT 1").first<string>("text")) ?? "";
+
+/** Saves a new version and keeps the old ones; false when the text is empty or too long. */
+export async function saveOwner(env: Env, text: string) {
+  const body = text.replace(/\r\n/g, "\n").trim();
+  if (!body || body.length > OWNER_MAX) return false;
+  await env.DB.prepare("INSERT INTO owner (text) VALUES (?)").bind(body).run();
+  return true;
+}
+
 const norm = (s: string) => s.toLowerCase().replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();
 
 /**
  * Whether a report item's **Because:** holds up: it names at least one basis, and every quote appears in the owner's
- * words (the agent's prompt, OWNER_CONTEXT) and every id names one of the agent's verdicts (v123.2) or lessons (l7).
+ * words (the agent's prompt, the owner text) and every id names one of the agent's verdicts (v123.2) or lessons (l7).
  */
 export function grounded(because: string, words: string[], ids: Set<string>) {
   const text = norm(because);

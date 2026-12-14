@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
-import { saveLesson } from "../src/memory";
+import { saveLesson, saveOwner } from "../src/memory";
 import { dropSeen, enqueue, execute, rate, reportItems, tick } from "../src/run";
 import { agent, call, final, run, setup, steps } from "./helpers";
 
@@ -220,6 +220,8 @@ it("hands new findings to the reasoning model with the owner context, and keeps 
   ).first<number>("id");
   await rate(env, prior!, 1, "noise", "not my stack");
   await saveLesson(env, "deals", "preferences", "Remote only.");
+  await saveOwner(env, "Old words.");
+  await saveOwner(env, "  Builds agents on Workers.\r\n");
   const owned = await env.DB.prepare("SELECT id FROM lessons WHERE agent = 'deals'").first<number>("id");
   const t = setup(
     [
@@ -230,7 +232,6 @@ it("hands new findings to the reasoning model with the owner context, and keeps 
         0.01,
       ),
     ],
-    { OWNER_CONTEXT: "Builds agents on Workers." },
   );
   await env.DB.prepare("INSERT INTO seen (agent, key) VALUES ('deals', 'https://jobs.test/2')").run();
   const q = await enqueue(t.env, a, Date.UTC(2026, 9, 10, 7));
